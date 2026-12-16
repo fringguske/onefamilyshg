@@ -10,7 +10,7 @@ import type { CostAccount, Period } from "@/lib/types";
 interface Banking {
   first_month: boolean;
   banking_bf: number; banking_cf: number;
-  fees: number; collected: number; savings: number; interest_paid: number; advances_repaid: number;
+  fees: number; collected: number; savings: number; savings_withdrawn: number; interest_paid: number; advances_repaid: number;
   mgr_collected: number; mgr_paid: number; mgr_recipient: string | null; fines: number;
   advances_issued: number; interest_cut: number; transaction_cost: number; transaction_cost_from: CostAccount; bonus_cash: number;
   bonus_credited: number; savings_bf: number; savings_cf: number; advances_bf: number; advances_cf: number;
@@ -42,7 +42,7 @@ export function BankingDialog({ period, unsaved, onClose }: { period: Period; un
 function Statement({ b }: { b: Banking }) {
   const banked = b.collected + b.fees;
   const handedOver = b.advances_issued - b.interest_cut;
-  const paidOut = handedOver + b.mgr_paid + b.transaction_cost + b.bonus_cash;
+  const paidOut = handedOver + b.mgr_paid + b.transaction_cost + b.bonus_cash + b.savings_withdrawn;
   const interest = b.interest_paid + b.interest_cut + b.fines;
   const mgrHeld = b.mgr_collected - b.mgr_paid;
   const costFromFees = b.transaction_cost_from === "registration_fees";
@@ -78,6 +78,7 @@ function Statement({ b }: { b: Banking }) {
             cents={b.transaction_cost}
           />
           {b.bonus_cash > 0 && <Line label="Bonuses paid in cash" cents={b.bonus_cash} />}
+          {b.savings_withdrawn > 0 && <Line label="Savings withdrawn" cents={b.savings_withdrawn} />}
           <Line total label="Total paid out" cents={paidOut} />
           <Line grand label="Current banking" cents={b.banking_cf} />
         </tbody>
@@ -110,6 +111,7 @@ function Statement({ b }: { b: Banking }) {
           <Line label="Savings at the start of the month" cents={b.savings_bf} />
           <Line label="Savings added" cents={b.savings} />
           {b.bonus_credited > 0 && <Line label="Bonuses added to savings" cents={b.bonus_credited} />}
+          {b.savings_withdrawn > 0 && <Line label="Savings withdrawn" cents={b.savings_withdrawn} />}
           <Line total label="Savings at the end of the month" cents={b.savings_cf} />
         </tbody>
       </table>

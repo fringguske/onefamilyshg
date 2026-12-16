@@ -9,12 +9,12 @@ import type { Settings } from "@/lib/types";
 
 interface MonthRow {
   id: string; seq: number; year: number; month: number; status: string; members: number; collected: number; interest: number;
-  savings: number; advances_issued: number; advances_repaid: number; transaction_costs: number; transaction_cost_from: string; fines: number; mgr_recipient: string | null; mgr_total: number;
+  savings: number; savings_withdrawn: number; advances_issued: number; advances_repaid: number; transaction_costs: number; transaction_cost_from: string; fines: number; mgr_recipient: string | null; mgr_total: number;
 }
 interface Summary {
   latest_period: { id: string; year: number; month: number; status: string } | null;
   total_savings: number; advances_outstanding: number; interest_arrears: number;
-  total_collected: number; savings_contributed: number; advances_issued: number; advances_repaid: number;
+  total_collected: number; savings_contributed: number; savings_withdrawn: number; advances_issued: number; advances_repaid: number;
   advance_interest: number; transaction_costs: number; costs_from_interest: number; costs_from_fees: number; fines: number; mgr_total: number; mgr_paid: number; opening_interest: number; total_interest: number; bonus_total: number; bonus_cash: number; bonus_pool_available: number;
   registration_fees: number; registration_fees_left: number; opening_cash: number; cash_at_hand: number; active_members: number; all_members: number;
   by_month: MonthRow[];
@@ -50,6 +50,7 @@ export default function SummaryPage() {
 
       <section className="stats">
         <Stat strong label="Total savings" cents={s.total_savings} hint="All members, incl. bonuses credited" />
+        <Stat label="Savings withdrawn" cents={s.savings_withdrawn} hint="Paid out of members' savings" />
         <Stat strong label="Total interest" cents={s.total_interest} hint={[
           s.opening_interest ? `Incl. ${cur} ${fmt(s.opening_interest)} brought in` : "From advances, goes to the group",
           s.fines ? `${fmt(s.fines)} fines` : "",
@@ -57,7 +58,7 @@ export default function SummaryPage() {
         ].filter(Boolean).join(", ")} />
         <Stat strong label="Advances outstanding" cents={s.advances_outstanding} />
         <Stat strong label="Merry go round paid out" cents={s.mgr_paid} hint={s.mgr_total > s.mgr_paid ? `${fmt(s.mgr_total - s.mgr_paid)} not given to anyone yet` : undefined} />
-        <Stat label="Cash at hand" cents={s.cash_at_hand} hint="Opening cash + fees + collections (incl. fines) - merry go round - advances handed over - transaction costs - cash bonuses" />
+        <Stat label="Cash at hand" cents={s.cash_at_hand} hint="Opening cash + fees paid since the books started + collections (incl. fines) - merry go round - advances handed over - savings withdrawn - transaction costs - cash bonuses" />
         <Stat label="Interest pool for bonus" cents={s.bonus_pool_available} hint="Interest and fines from rolled months, less bonuses" />
         <Stat label="Bonuses issued" cents={s.bonus_total} />
         <Stat label="Registration fees" cents={s.registration_fees_left} hint={s.costs_from_fees ? `${fmt(s.registration_fees)} collected, less ${fmt(s.costs_from_fees)} transaction costs` : undefined} />
@@ -79,7 +80,7 @@ export default function SummaryPage() {
               <thead>
                 <tr>
                   <th>Month</th><th>Status</th><th className="num">Members</th><th className="num">Collected</th>
-                  <th className="num">Interest</th><th className="num">Savings added</th><th className="num">Advances issued</th>
+                  <th className="num">Interest</th><th className="num">Savings added</th><th className="num">Savings withdrawn</th><th className="num">Advances issued</th>
                   <th className="num">Advances repaid</th><th className="num">Fines</th><th className="num">Transaction costs</th><th>Merry go round to</th><th className="num">Merry go round</th>
                 </tr>
               </thead>
@@ -92,6 +93,7 @@ export default function SummaryPage() {
                     <td className="num"><Money cents={m.collected} /></td>
                     <td className="num"><Money cents={m.interest} /></td>
                     <td className="num"><Money cents={m.savings} /></td>
+                    <td className="num"><Money cents={m.savings_withdrawn} /></td>
                     <td className="num"><Money cents={m.advances_issued} /></td>
                     <td className="num"><Money cents={m.advances_repaid} /></td>
                     <td className="num"><Money cents={m.fines} /></td>

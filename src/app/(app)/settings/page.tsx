@@ -81,7 +81,7 @@ function GroupSettings({ settings, onSaved }: { settings: Settings; onSaved: (s:
         <div className="field"><label>Merry go round contribution per member</label><MoneyInput value={f.mgr} onChange={set("mgr")} /></div>
         <div className="field">
           <label>Opening cash</label><MoneyInput value={f.opening_cash} onChange={set("opening_cash")} />
-          <div className="hint">Cash/bank the group held when the books were started here.</div>
+          <div className="hint">Cash/bank the group held when the books were started here, including the registration fees paid before then.</div>
         </div>
         <div className="field">
           <label>Interest pool brought in</label><MoneyInput value={f.opening_interest} onChange={set("opening_interest")} />

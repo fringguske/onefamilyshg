@@ -20,6 +20,8 @@ export interface ManualInputs {
   mgr_contribution: number;
   /** a fine the chairman feeds, out of the amount brought; it is never expected */
   fine_paid: number;
+  /** savings the member takes out this month (e.g. in December), paid out in cash */
+  savings_withdrawn: number;
   /** interest due this month: starts as what the roll worked out, the chairman can change it */
   advance_interest_due: number;
 }
@@ -41,7 +43,7 @@ export interface Terms {
   mgr_due: number;
 }
 
-export const MANUAL_FIELDS = ["amount_paid", "advance_repaid", "advance_issued", "mgr_contribution", "fine_paid", "advance_interest_due"] as const;
+export const MANUAL_FIELDS = ["amount_paid", "advance_repaid", "advance_issued", "mgr_contribution", "fine_paid", "savings_withdrawn", "advance_interest_due"] as const;
 
 /** rate x balance, rounded half-up to the cent. Same formula as interest_on() in SQL. */
 export function interestOn(balanceCents: number, rateBps: number): number {
@@ -77,6 +79,9 @@ export function autoSplit(o: Openings, amountPaid: number, interest: number, mgr
  *   3. whatever is left becomes savings
  * Unpaid interest is carried forward as arrears (it is not added to the
  * advance, so it never compounds).
+ * Savings withdrawn are paid out of the member's savings (the balance b/f,
+ * what they added this month and any bonus credited), never out of the
+ * amount brought, so the savings balance carried forward is reduced by it.
  * Interest on a new advance is cut when it is issued: the member owes the
  * whole advance but receives it less the interest.
  */
@@ -108,13 +113,19 @@ export function computeEntry(o: Openings, m: ManualInputs, t: Terms): { computed
     );
   }
   const savings_contribution = Math.max(0, m.amount_paid - used);
+  const savings_available = o.savings_open + savings_contribution + o.bonus_credit;
+  if (m.savings_withdrawn > savings_available) {
+    errors.push(
+      `Savings withdrawn (${formatMoney(m.savings_withdrawn)}) is more than the savings available (${formatMoney(savings_available)}).`,
+    );
+  }
 
   return {
     computed: {
       advance_interest_paid,
       advance_interest_deducted: interestOn(m.advance_issued, t.advance_rate_bps),
       savings_contribution,
-      savings_close: o.savings_open + savings_contribution + o.bonus_credit,
+      savings_close: savings_available - m.savings_withdrawn,
       advance_bal_close: o.advance_bal_open + m.advance_issued - m.advance_repaid,
       advance_interest_arrears: due - advance_interest_paid,
     },
@@ -175,6 +186,7 @@ export function label(field: string): string {
       advance_issued: "New advance issued",
       mgr_contribution: "Merry go round",
       fine_paid: "Fine",
+      savings_withdrawn: "Savings withdrawn",
       advance_interest_due: "Interest due",
       savings_open: "Savings b/f",
       advance_bal_open: "Advance balance b/f",

@@ -223,12 +223,12 @@ function MonthPage() {
   }, [rows, filter]);
 
   const totals = useMemo(() => {
-    const t = { sb: 0, ab: 0, due: 0, exp: 0, paid: 0, ar: 0, mgr: 0, fine: 0, sav: 0, ai: 0, sc: 0, ac: 0 };
+    const t = { sb: 0, ab: 0, due: 0, exp: 0, paid: 0, ar: 0, mgr: 0, fine: 0, sw: 0, sav: 0, ai: 0, sc: 0, ac: 0 };
     for (const r of rows) {
       const v = view(r);
       t.sb += v.openings.savings_open; t.ab += v.openings.advance_bal_open;
       t.due += v.inputs.advance_interest_due; t.exp += v.expected; t.paid += v.inputs.amount_paid; t.ar += v.inputs.advance_repaid;
-      t.mgr += v.inputs.mgr_contribution; t.fine += v.inputs.fine_paid; t.sav += v.computed.savings_contribution;
+      t.mgr += v.inputs.mgr_contribution; t.fine += v.inputs.fine_paid; t.sw += v.inputs.savings_withdrawn; t.sav += v.computed.savings_contribution;
       t.ai += v.inputs.advance_issued; t.sc += v.computed.savings_close; t.ac += v.computed.advance_bal_close;
     }
     return t;
@@ -314,7 +314,7 @@ function MonthPage() {
               <th rowSpan={2}>Member</th>
               <th className="group" colSpan={2}>Brought forward (auto)</th>
               <th className="group" colSpan={2}>Due</th>
-              <th className="group" colSpan={4}>Fed this month</th>
+              <th className="group" colSpan={5}>Fed this month</th>
               <th className="group" colSpan={1}>Auto</th>
               <th className="group" colSpan={1}>Issued this month</th>
               <th className="group" colSpan={2}>Carried forward (auto)</th>
@@ -322,7 +322,7 @@ function MonthPage() {
             </tr>
             <tr>
               <th className="num">Savings</th><th className="num">Advance</th>
-              <th className="num">Interest due</th><th className="num">Expected</th><th className="num">Amount brought</th><th className="num">Advance repaid</th><th className="num">Merry go round</th><th className="num">Fine</th>
+              <th className="num">Interest due</th><th className="num">Expected</th><th className="num">Amount brought</th><th className="num">Advance repaid</th><th className="num">Merry go round</th><th className="num">Fine</th><th className="num">Savings withdrawn</th>
               <th className="num">Savings added</th>
               <th className="num">New advance</th>
               <th className="num">Savings</th><th className="num">Advance</th>
@@ -383,6 +383,7 @@ function MonthPage() {
                   {money("advance_repaid", "Advance repaid")}
                   {money("mgr_contribution", "Merry go round")}
                   {money("fine_paid", "Fine")}
+                  {money("savings_withdrawn", "Savings withdrawn")}
                   <td className="num auto" data-label="Savings added"><Money cents={v.computed.savings_contribution} dashZero /></td>
                   <td className="num" data-label="New advance">
                     {editable ? (
@@ -411,7 +412,7 @@ function MonthPage() {
                 </tr>
               );
             })}
-            {!shown.length && <tr><td colSpan={14} className="muted">No members in this month. Register members first.</td></tr>}
+            {!shown.length && <tr><td colSpan={editable ? 15 : 14} className="muted">No members in this month. Register members first.</td></tr>}
           </tbody>
           {rows.length > 0 && (
             <tfoot>
@@ -425,6 +426,7 @@ function MonthPage() {
                 <td className="num"><Money cents={totals.ar} /></td>
                 <td className="num"><Money cents={totals.mgr} /></td>
                 <td className="num"><Money cents={totals.fine} /></td>
+                <td className="num"><Money cents={totals.sw} /></td>
                 <td className="num"><Money cents={totals.sav} /></td>
                 <td className="num"><Money cents={totals.ai} /></td>
                 <td className="num"><Money cents={totals.sc} /></td>
@@ -613,7 +615,7 @@ function StartBooks({ onStarted }: { onStarted: () => void }) {
 function exportCsv(label: string, rows: EntryRow[], view: (r: EntryRow) => {
   openings: Openings; inputs: ManualInputs; computed: Computed; expected: number;
 }) {
-  const head = ["No", "Member", "Savings b/f", "Advance b/f", "Interest due", "Expected", "Amount brought", "Advance repaid", "Merry go round", "Fine",
+  const head = ["No", "Member", "Savings b/f", "Advance b/f", "Interest due", "Expected", "Amount brought", "Advance repaid", "Merry go round", "Fine", "Savings withdrawn",
     "Interest paid", "Savings added", "Bonus to savings", "New advance", "Interest cut", "Cash handed over", "Savings c/f", "Advance c/f"];
   const m = (c: number) => formatMoney(c).replace(/,/g, "");
   const lines = rows.map((r) => {
@@ -621,7 +623,7 @@ function exportCsv(label: string, rows: EntryRow[], view: (r: EntryRow) => {
     const cut = v.computed.advance_interest_deducted;
     return [r.member.member_no, `"${r.member.full_name.replace(/"/g, '""')}"`, m(v.openings.savings_open),
       m(v.openings.advance_bal_open), m(v.inputs.advance_interest_due), m(v.expected), m(v.inputs.amount_paid), m(v.inputs.advance_repaid),
-      m(v.inputs.mgr_contribution), m(v.inputs.fine_paid), m(v.computed.advance_interest_paid), m(v.computed.savings_contribution),
+      m(v.inputs.mgr_contribution), m(v.inputs.fine_paid), m(v.inputs.savings_withdrawn), m(v.computed.advance_interest_paid), m(v.computed.savings_contribution),
       m(v.openings.bonus_credit), m(v.inputs.advance_issued), m(cut), m(v.inputs.advance_issued - cut),
       m(v.computed.savings_close), m(v.computed.advance_bal_close)].join(",");
   });

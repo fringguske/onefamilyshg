@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { db } from "@/lib/supabase";
-import { audit, check, HttpError, readJson, requireUser, route } from "@/lib/server";
+import { audit, check, getOpenPeriod, HttpError, readJson, requireUser, route } from "@/lib/server";
 import { ensureOpenEntries } from "@/lib/entries";
 import { memberFields } from "@/lib/members";
 
@@ -38,7 +38,15 @@ export const GET = route(async (_req: Request, { params }: Ctx) => {
     .sort((a: { seq: number }, b: { seq: number }) => b.seq - a.seq);
   // opening balances can be changed until the member's first month is rolled
   const opening_editable = !entries.some((e: { period: { status: string } }) => e.period.status === "closed");
-  return NextResponse.json({ member, entries, bonuses, mgr_received, opening_editable });
+  // the month the registration fee was banked in (none when it was paid before the books were started)
+  const [fee_period, open] = await Promise.all([
+    member.fee_period_id
+      ? db().from("periods").select("year, month, status").eq("id", member.fee_period_id).single().then(check)
+      : null,
+    getOpenPeriod(),
+  ]);
+  const open_period = open ? { year: open.year, month: open.month } : null;
+  return NextResponse.json({ member, entries, bonuses, mgr_received, opening_editable, fee_period, open_period });
 });
 
 /** Edit member details (chairman or administrator). */

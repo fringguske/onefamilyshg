@@ -3,13 +3,14 @@ import assert from "node:assert/strict";
 import { autoSplit, computeEntry, expectedAmount, interestDue, interestOn, splitBonus, type Openings } from "../src/lib/ledger";
 import { rotation } from "../src/lib/mgr";
 import { parseMoney, formatMoney, parsePercent, formatPercent, centsToInput } from "../src/lib/money";
+import { monthEnd, monthStart } from "../src/lib/period";
 
 const open = (o: Partial<Openings> = {}): Openings => ({
   savings_open: 0, advance_bal_open: 0, advance_interest_bf: 0, advance_interest_charged: 0, bonus_credit: 0, ...o,
 });
 /** Fed values; interest due starts as what the roll worked out for `o`, as on the sheet. */
 const inp = (o: Openings, m: Partial<Record<string, number>> = {}) => ({
-  amount_paid: 0, advance_repaid: 0, advance_issued: 0, mgr_contribution: 0, fine_paid: 0, advance_interest_due: interestDue(o), ...m,
+  amount_paid: 0, advance_repaid: 0, advance_issued: 0, mgr_contribution: 0, fine_paid: 0, savings_withdrawn: 0, advance_interest_due: interestDue(o), ...m,
 });
 
 test("money parsing never uses floats", () => {
@@ -150,6 +151,43 @@ test("the chairman can change the interest due", () => {
   assert.equal(high.computed.savings_contribution, 1000);
 });
 
+test("a member can withdraw savings in any month; the balance carried forward goes down", () => {
+  const o = open({ savings_open: 500000, advance_bal_open: 100000, advance_interest_charged: 10000 });
+  // brings what is expected: interest and the advance are paid, the merry go round given, the rest saved
+  const split = autoSplit(o, 300000, interestDue(o), T.mgr_due);
+  const r = computeEntry(o, inp(o, { amount_paid: 300000, ...split, savings_withdrawn: 150000 }), T);
+  assert.deepEqual(r.errors, []);
+  assert.equal(r.computed.savings_contribution, 90000);
+  // 500,000 b/f + 90,000 saved - 150,000 withdrawn
+  assert.equal(r.computed.savings_close, 440000);
+  // withdrawing savings does not pay interest or the advance
+  assert.equal(r.computed.advance_interest_paid, 10000);
+  assert.equal(r.computed.advance_bal_close, 0);
+});
+
+test("savings withdrawn can include what was added this month and a bonus, but no more", () => {
+  const o = open({ bonus_credit: 20000 });
+  const exact = computeEntry(o, inp(o, { amount_paid: 100000, savings_withdrawn: 120000 }), T);
+  assert.deepEqual(exact.errors, []);
+  assert.equal(exact.computed.savings_close, 0);
+  const tooMuch = computeEntry(o, inp(o, { amount_paid: 100000, savings_withdrawn: 120001 }), T);
+  assert.equal(tooMuch.errors.length, 1);
+  assert.match(tooMuch.errors[0], /Savings withdrawn \(1,200\.01\) is more than the savings available \(1,200\.00\)\./);
+});
+
+test("a savings withdrawal does not cover the amount brought or what is expected", () => {
+  const o = open({ savings_open: 1000000 });
+  // no cash brought, but 10,000 withdrawn: the savings balance goes down, nothing else moves
+  const r = computeEntry(o, inp(o, { savings_withdrawn: 10000 }), T);
+  assert.deepEqual(r.errors, []);
+  assert.equal(r.computed.advance_interest_paid, 0);
+  assert.equal(r.computed.savings_contribution, 0);
+  assert.equal(r.computed.savings_close, 990000);
+  // trying to cover the merry go round with savings is refused (the amount brought is too small)
+  const bad = computeEntry(o, inp(o, { amount_paid: 0, mgr_contribution: T.mgr_due }), T);
+  assert.equal(bad.errors.length, 1);
+});
+
 test("identities hold for many random entries", () => {
   let seed = 42;
   const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
@@ -162,14 +200,16 @@ test("identities hold for many random entries", () => {
     const paid = rnd(2_000_000);
     const due = rnd(3) ? interestDue(o) : rnd(80_000); // sometimes changed by the chairman
     const m = rnd(2)
-      ? inp(o, { amount_paid: paid, advance_interest_due: due, ...autoSplit(o, paid, due, t.mgr_due), advance_issued: rnd(5) ? 0 : rnd(5_000_000) })
+      ? inp(o, { amount_paid: paid, advance_interest_due: due, ...autoSplit(o, paid, due, t.mgr_due), advance_issued: rnd(5) ? 0 : rnd(5_000_000),
+          savings_withdrawn: rnd(4) ? 0 : rnd(o.savings_open + 1) })
       : inp(o, { amount_paid: paid, advance_interest_due: due, advance_repaid: rnd(2) ? 0 : rnd(adv + 1),
-          advance_issued: rnd(5) ? 0 : rnd(5_000_000), mgr_contribution: rnd(2) ? 0 : rnd(500_000), fine_paid: rnd(2) ? 0 : rnd(5_000) });
+          advance_issued: rnd(5) ? 0 : rnd(5_000_000), mgr_contribution: rnd(2) ? 0 : rnd(500_000), fine_paid: rnd(2) ? 0 : rnd(5_000),
+          savings_withdrawn: rnd(4) ? 0 : rnd(o.savings_open + 1) });
     const { computed: c, errors } = computeEntry(o, m, t);
     if (m.advance_repaid === 0 && m.mgr_contribution === 0 && m.fine_paid === 0) assert.deepEqual(errors, []);
     if (errors.length) continue;
     assert.equal(m.amount_paid, c.advance_interest_paid + m.advance_repaid + m.mgr_contribution + m.fine_paid + c.savings_contribution);
-    assert.equal(c.savings_close, o.savings_open + c.savings_contribution + o.bonus_credit);
+    assert.equal(c.savings_close, o.savings_open + c.savings_contribution + o.bonus_credit - m.savings_withdrawn);
     assert.equal(c.advance_bal_close, o.advance_bal_open + m.advance_issued - m.advance_repaid);
     assert.equal(c.advance_interest_arrears + c.advance_interest_paid, m.advance_interest_due);
     assert.ok(m.advance_repaid === 0 || c.advance_interest_arrears === 0);
@@ -210,4 +250,14 @@ test("bonus shares always add up exactly", () => {
     { member_id: "b", member_no: 2, weight: 100 },
   ]);
   assert.deepEqual(prop.map((x) => x.amount), [7500, 2500]);
+});
+
+test("the latest date joined is the last day of the month being fed", () => {
+  assert.equal(monthEnd(2025, 10), "2025-10-31");
+  assert.equal(monthEnd(2025, 9), "2025-09-30");
+  assert.equal(monthEnd(2025, 2), "2025-02-28");
+  assert.equal(monthEnd(2024, 2), "2024-02-29");
+  assert.equal(monthEnd(2025, 12), "2025-12-31");
+  assert.equal(monthStart(2025, 9), "2025-09-01");
+  assert.ok("2025-10-31" <= monthEnd(2025, 10) && "2025-11-01" > monthEnd(2025, 10));
 });

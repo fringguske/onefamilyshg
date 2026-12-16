@@ -5,7 +5,7 @@ import { MoneyInput } from "@/components/MoneyInput";
 import { Alert, Loading, Money, PageHeader } from "@/components/ui";
 import { api } from "@/lib/client";
 import { centsToInput, parseMoney } from "@/lib/money";
-import { monthLabel } from "@/lib/period";
+import { monthEnd, monthLabel } from "@/lib/period";
 import type { EntryRow } from "@/lib/types";
 
 interface Member {
@@ -13,7 +13,12 @@ interface Member {
   registration_fee_cents: number; status: "active" | "inactive"; notes: string | null; created_at: string;
   opening_savings_cents: number; opening_advance_cents: number;
 }
-type Detail = { member: Member; entries: HistoryRow[]; bonuses: BonusRow[]; mgr_received: MgrRow[]; opening_editable: boolean };
+type Detail = {
+  member: Member; entries: HistoryRow[]; bonuses: BonusRow[]; mgr_received: MgrRow[]; opening_editable: boolean;
+  fee_period: FeePeriod | null; open_period: { year: number; month: number } | null;
+};
+/** The month a registration fee was banked in. */
+interface FeePeriod { year: number; month: number; status: string }
 interface MgrRow { id: string; year: number; month: number; status: string; amount: number }
 type HistoryRow = Omit<EntryRow, "member" | "is_first"> & { period: { id: string; year: number; month: number; seq: number; status: string } };
 interface BonusRow { amount_cents: number; bonus: { id: string; issued_at: string; payout: string; voided_at: string | null; note: string | null } }
@@ -29,11 +34,11 @@ export default function MemberPage() {
 
   if (error && !data) return <Alert kind="error">{error}</Alert>;
   if (!data) return <Loading />;
-  const { member: m, entries, bonuses, mgr_received } = data;
+  const { member: m, entries, bonuses, mgr_received, fee_period } = data;
   const latest = entries[0];
   const totals = entries.reduce(
-    (t, e) => ({ paid: t.paid + e.amount_paid, saved: t.saved + e.savings_contribution, mgr: t.mgr + e.mgr_contribution, fine: t.fine + e.fine_paid, ai: t.ai + e.advance_issued, ar: t.ar + e.advance_repaid }),
-    { paid: 0, saved: 0, mgr: 0, fine: 0, ai: 0, ar: 0 },
+    (t, e) => ({ paid: t.paid + e.amount_paid, saved: t.saved + e.savings_contribution, sw: t.sw + e.savings_withdrawn, mgr: t.mgr + e.mgr_contribution, fine: t.fine + e.fine_paid, ai: t.ai + e.advance_issued, ar: t.ar + e.advance_repaid }),
+    { paid: 0, saved: 0, sw: 0, mgr: 0, fine: 0, ai: 0, ar: 0 },
   );
 
   return (
@@ -43,14 +48,24 @@ export default function MemberPage() {
         subtitle={<>Member no. {m.member_no}, joined {m.joined_on} <span className={`badge ${m.status === "active" ? "badge-open" : "badge-closed"}`}>{m.status}</span></>}
         actions={!editing && <button className="btn btn-secondary" onClick={() => setEditing(true)}>Edit details</button>}
       />
-      {editing && <EditMember member={m} onDone={(saved) => { setEditing(false); if (saved) load(); }} />}
+      {editing && (
+        <EditMember member={m} feePeriod={fee_period} openPeriod={data.open_period} onDone={(saved) => { setEditing(false); if (saved) load(); }} />
+      )}
       <OpeningBalances member={m} editable={data.opening_editable} onSaved={load} />
 
       <section className="stats">
         <div className="stat stat-strong"><div className="stat-label">Savings</div><div className="stat-value num"><Money cents={latest?.savings_close ?? 0} /></div></div>
         <div className="stat stat-strong"><div className="stat-label">Advance balance</div><div className="stat-value num"><Money cents={latest?.advance_bal_close ?? 0} /></div></div>
         <div className="stat stat-strong"><div className="stat-label">Merry go round received</div><div className="stat-value num"><Money cents={mgr_received.reduce((t, r) => t + r.amount, 0)} /></div></div>
-        <div className="stat"><div className="stat-label">Registration fee</div><div className="stat-value num"><Money cents={m.registration_fee_cents} /></div></div>
+        <div className="stat">
+          <div className="stat-label">Registration fee</div>
+          <div className="stat-value num"><Money cents={m.registration_fee_cents} /></div>
+          {m.registration_fee_cents > 0 && (
+            <div className="stat-hint">
+              {fee_period ? `Banked in ${monthLabel(fee_period.year, fee_period.month)}` : "Paid before the books were started (part of the opening cash)"}
+            </div>
+          )}
+        </div>
       </section>
       <p className="small muted">Phone: {m.phone ?? "-"} | National ID: {m.national_id ?? "-"}{m.notes ? ` | ${m.notes}` : ""}</p>
 
@@ -61,7 +76,7 @@ export default function MemberPage() {
             <thead>
               <tr>
                 <th>Month</th><th className="num">Amount brought</th><th className="num">Advance repaid</th><th className="num">Merry go round</th><th className="num">Fine</th>
-                <th className="num">Savings added</th><th className="num">Bonus</th><th className="num">Advance issued</th>
+                <th className="num">Savings added</th><th className="num">Savings withdrawn</th><th className="num">Bonus</th><th className="num">Advance issued</th>
                 <th className="num">Savings c/f</th><th className="num">Advance c/f</th>
               </tr>
             </thead>
@@ -74,13 +89,14 @@ export default function MemberPage() {
                   <td className="num"><Money cents={e.mgr_contribution} dashZero /></td>
                   <td className="num"><Money cents={e.fine_paid} dashZero /></td>
                   <td className="num"><Money cents={e.savings_contribution} dashZero /></td>
+                  <td className="num"><Money cents={e.savings_withdrawn} dashZero /></td>
                   <td className="num"><Money cents={e.bonus_credit} dashZero /></td>
                   <td className="num"><Money cents={e.advance_issued} dashZero /></td>
                   <td className="num"><Money cents={e.savings_close} /></td>
                   <td className="num"><Money cents={e.advance_bal_close} /></td>
                 </tr>
               ))}
-              {!entries.length && <tr><td colSpan={10} className="muted">No monthly records yet.</td></tr>}
+              {!entries.length && <tr><td colSpan={11} className="muted">No monthly records yet.</td></tr>}
             </tbody>
             {entries.length > 0 && (
               <tfoot>
@@ -91,6 +107,7 @@ export default function MemberPage() {
                   <td className="num"><Money cents={totals.mgr} /></td>
                   <td className="num"><Money cents={totals.fine} /></td>
                   <td className="num"><Money cents={totals.saved} /></td>
+                  <td className="num"><Money cents={totals.sw} /></td>
                   <td></td>
                   <td className="num"><Money cents={totals.ai} /></td>
                   <td colSpan={2}></td>
@@ -144,7 +161,9 @@ export default function MemberPage() {
   );
 }
 
-function EditMember({ member, onDone }: { member: Member; onDone: (saved: boolean) => void }) {
+function EditMember({ member, feePeriod, openPeriod, onDone }: {
+  member: Member; feePeriod: FeePeriod | null; openPeriod: { year: number; month: number } | null; onDone: (saved: boolean) => void;
+}) {
   const [f, setF] = useState({
     full_name: member.full_name, phone: member.phone ?? "", national_id: member.national_id ?? "", joined_on: member.joined_on,
     fee: centsToInput(member.registration_fee_cents), status: member.status, notes: member.notes ?? "",
@@ -152,6 +171,10 @@ function EditMember({ member, onDone }: { member: Member; onDone: (saved: boolea
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const set = (k: keyof typeof f) => (v: string) => setF((p) => ({ ...p, [k]: v }));
+  // a fee banked in a rolled month is locked with it
+  const feeLocked = member.registration_fee_cents > 0 && feePeriod?.status === "closed";
+  // nobody can have joined later than the month being fed (checked only when the date is changed)
+  const latestJoin = openPeriod && f.joined_on !== member.joined_on ? monthEnd(openPeriod.year, openPeriod.month) : undefined;
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
@@ -178,8 +201,18 @@ function EditMember({ member, onDone }: { member: Member; onDone: (saved: boolea
         <div className="field"><label>Full name</label><input value={f.full_name} onChange={(e) => set("full_name")(e.target.value)} required /></div>
         <div className="field"><label>Phone</label><input value={f.phone} onChange={(e) => set("phone")(e.target.value)} /></div>
         <div className="field"><label>National ID</label><input value={f.national_id} onChange={(e) => set("national_id")(e.target.value)} /></div>
-        <div className="field"><label>Date joined</label><input type="date" value={f.joined_on} onChange={(e) => set("joined_on")(e.target.value)} /></div>
-        <div className="field"><label>Registration fee paid</label><MoneyInput value={f.fee} onChange={set("fee")} /></div>
+        <div className="field">
+          <label>Date joined</label>
+          <input type="date" value={f.joined_on} max={latestJoin} onChange={(e) => set("joined_on")(e.target.value)} required />
+          {latestJoin && openPeriod && <div className="hint">No later than {monthLabel(openPeriod.year, openPeriod.month)} (the month being fed).</div>}
+        </div>
+        <div className="field">
+          <label>Registration fee paid</label>
+          <MoneyInput value={f.fee} onChange={set("fee")} disabled={feeLocked} />
+          {feeLocked && feePeriod && (
+            <div className="hint">Banked in {monthLabel(feePeriod.year, feePeriod.month)}, which has been rolled, so it can no longer be changed.</div>
+          )}
+        </div>
         <div className="field">
           <label>Status</label>
           <select value={f.status} onChange={(e) => set("status")(e.target.value)}>

@@ -159,6 +159,8 @@ alter table member_entries add column if not exists mgr_contribution bigint not 
 alter table member_entries add column if not exists advance_interest_deducted bigint not null default 0;
 -- a fine fed by the chairman for this member, out of the amount brought (never expected)
 alter table member_entries add column if not exists fine_paid bigint not null default 0;
+-- savings the member takes out this month (e.g. in December), paid out in cash
+alter table member_entries add column if not exists savings_withdrawn bigint not null default 0;
 -- transaction costs are kept once per month on periods, not per member
 alter table member_entries drop column if exists transaction_cost;
 
@@ -182,7 +184,8 @@ alter table member_entries
   drop constraint if exists entry_advance_identity,
   drop constraint if exists entry_arrears_identity,
   drop constraint if exists entry_savings_identity,
-  drop constraint if exists entry_deducted_cap;
+  drop constraint if exists entry_deducted_cap,
+  drop constraint if exists entry_withdraw_cap;
 
 -- ---------------------------------------------------------------------
 -- Lock rolled months
@@ -240,6 +243,7 @@ alter table member_entries
     savings_open >= 0 and advance_bal_open >= 0 and
     advance_interest_bf >= 0 and advance_interest_charged >= 0 and advance_interest_due >= 0 and
     amount_paid >= 0 and advance_repaid >= 0 and advance_issued >= 0 and mgr_contribution >= 0 and fine_paid >= 0 and
+    savings_withdrawn >= 0 and
     advance_interest_deducted >= 0 and advance_interest_paid >= 0 and savings_contribution >= 0 and bonus_credit >= 0 and savings_close >= 0 and
     advance_bal_close >= 0 and advance_interest_arrears >= 0),
   -- the cash brought is fully accounted for
@@ -252,13 +256,104 @@ alter table member_entries
     advance_repaid = 0 or advance_interest_paid = advance_interest_due),
   -- the interest cut from a new advance is never more than the advance
   add constraint entry_deducted_cap check (advance_interest_deducted <= advance_issued),
+  -- a member can only withdraw savings they actually have (b/f, added this month and bonuses)
+  add constraint entry_withdraw_cap check (
+    savings_withdrawn <= savings_open + savings_contribution + bonus_credit),
   -- you cannot repay more than what was owed at the start of the month
   add constraint entry_repay_cap check (advance_repaid <= advance_bal_open),
   add constraint entry_advance_identity check (advance_bal_close = advance_bal_open + advance_issued - advance_repaid),
   add constraint entry_arrears_identity check (
     advance_interest_arrears = advance_interest_due - advance_interest_paid),
-  add constraint entry_savings_identity check (savings_close = savings_open + savings_contribution + bonus_credit);
+  add constraint entry_savings_identity check (savings_close = savings_open + savings_contribution + bonus_credit - savings_withdrawn);
 create index if not exists member_entries_member on member_entries (member_id);
+
+-- ---------------------------------------------------------------------
+-- Registration fees: the month each fee is banked in
+-- A fee is banked in the month that was open when it was fed and stays there,
+-- whatever later happens to the date joined. A member who joined before the
+-- books were started paid their fee before then, so it is already part of the
+-- opening cash: it has no month and is not banked again.
+-- ---------------------------------------------------------------------
+create or replace function month_seq(p_date date) returns integer
+language sql immutable as $$
+  select (extract(year from p_date) * 12 + extract(month from p_date) - 1)::integer
+$$;
+
+-- Fees fed before this column existed followed the date joined: they were banked
+-- in the month joined, or in the latest month while the date joined was later than
+-- it. Each stays in the month it was banked in when the column is added.
+do $$
+declare
+  moved bigint;
+begin
+  if not exists (select 1 from information_schema.columns
+                 where table_schema = 'public' and table_name = 'members'
+                   and column_name = 'fee_period_id') then
+    alter table members add column fee_period_id uuid references periods (id);
+    -- a fee of a member who joined before the books were started has no month:
+    -- it is already part of the opening cash, so move it there now. This keeps
+    -- cash at hand and every month's banking exactly as they were.
+    select coalesce(sum(registration_fee_cents), 0) into moved
+      from members
+     where (extract(year from joined_on) * 12 + extract(month from joined_on) - 1)::integer
+           < (select min(seq) from periods);
+    if moved > 0 then
+      update settings set opening_cash_cents = opening_cash_cents + moved where id = 1;
+    end if;
+    update members m
+       set fee_period_id = (select p.id from periods p
+                             where p.seq = least(month_seq(m.joined_on), (select max(seq) from periods)))
+     where month_seq(m.joined_on) >= (select min(seq) from periods);
+  end if;
+end $$;
+
+create or replace function member_fee_period() returns trigger
+language plpgsql as $$
+declare
+  first_seq integer;
+  cur       periods%rowtype;
+  banked    periods%rowtype;
+  target    uuid;
+begin
+  select min(seq) into first_seq from periods;
+  select * into cur from periods where status = 'open';
+  -- nobody can have joined later than the month being fed
+  if cur.id is not null and month_seq(new.joined_on) > cur.seq
+     and (tg_op = 'INSERT' or new.joined_on is distinct from old.joined_on) then
+    raise exception 'The date joined cannot be later than %, the month being fed.',
+      to_char(make_date(cur.year, cur.month, 1), 'FMMonth YYYY');
+  end if;
+
+  if first_seq is null or month_seq(new.joined_on) < first_seq then
+    target := null;                -- joined before the books were started: part of the opening cash
+  elsif tg_op = 'UPDATE' and old.fee_period_id is not null and old.registration_fee_cents > 0 then
+    target := old.fee_period_id;   -- a fee stays in the month it was banked in
+  else
+    target := cur.id;              -- banked in the month being fed
+  end if;
+
+  -- a rolled month is locked, so the fee banked in it can neither change nor leave it
+  if tg_op = 'UPDATE' and old.fee_period_id is not null and old.registration_fee_cents > 0
+     and (target is distinct from old.fee_period_id or new.registration_fee_cents <> old.registration_fee_cents) then
+    select * into banked from periods where id = old.fee_period_id;
+    if banked.status = 'closed' then
+      if new.registration_fee_cents <> old.registration_fee_cents then
+        raise exception 'The registration fee was banked in %, which has been rolled, so it can no longer be changed.',
+          to_char(make_date(banked.year, banked.month, 1), 'FMMonth YYYY');
+      end if;
+      raise exception 'A date joined before the books were started would take the registration fee out of %, which has been rolled, so this date cannot be saved.',
+        to_char(make_date(banked.year, banked.month, 1), 'FMMonth YYYY');
+    end if;
+  end if;
+
+  new.fee_period_id := target;
+  return new;
+end $$;
+
+drop trigger if exists members_fee_period on members;
+create trigger members_fee_period
+  before insert or update of registration_fee_cents, joined_on on members
+  for each row execute function member_fee_period();
 
 -- ---------------------------------------------------------------------
 -- Bonus issuance (shares out the interest pool)
@@ -331,13 +426,22 @@ $$;
 create or replace function start_books(p_year integer, p_month integer, p_actor text) returns uuid
 language plpgsql as $$
 declare
-  pid uuid;
+  pid  uuid;
+  late text;
 begin
   perform pg_advisory_xact_lock(424242);
   if exists (select 1 from periods) then
     raise exception 'The books have already been started.';
   end if;
+  select string_agg(full_name, ', ' order by member_no) into late from members
+   where month_seq(joined_on) > p_year * 12 + p_month - 1;
+  if late is not null then
+    raise exception 'These members joined after the first month: %. Correct their date joined first.', late;
+  end if;
   insert into periods (year, month) values (p_year, p_month) returning id into pid;
+  -- a member who joined in the first month paid their fee in it; anyone who
+  -- joined earlier paid it before the books were started (in the opening cash)
+  update members set fee_period_id = pid where month_seq(joined_on) = p_year * 12 + p_month - 1;
   -- first month: balances b/f are each member's opening balances. The interest
   -- on an opening advance was cut when it was taken, so the advance is simply due.
   insert into member_entries (
@@ -436,7 +540,7 @@ begin
   end if;
   if exists (select 1 from member_entries
              where period_id = cur.id
-               and (amount_paid + advance_repaid + advance_issued + mgr_contribution + fine_paid + bonus_credit > 0
+               and (amount_paid + advance_repaid + advance_issued + mgr_contribution + fine_paid + savings_withdrawn + bonus_credit > 0
                     or advance_interest_due <> advance_interest_bf + advance_interest_charged
                     or coalesce(btrim(notes), '') <> ''))
      or cur.mgr_member_id is not null or cur.transaction_cost > 0 then
@@ -445,7 +549,12 @@ begin
   if exists (select 1 from bonus_issues where period_id = cur.id) then
     raise exception 'A bonus was issued in the new month, so the roll cannot be undone.';
   end if;
+  if exists (select 1 from members where fee_period_id = cur.id and registration_fee_cents > 0) then
+    raise exception 'A registration fee was fed in the new month. Set it to 0 on the member''s page first, then undo the roll.';
+  end if;
 
+  -- members registered in the new month (with no fee) go back with it
+  update members set fee_period_id = prev.id where fee_period_id = cur.id;
   delete from member_entries where period_id = cur.id;
   delete from periods where id = cur.id;
   update periods set status = 'open', closed_at = null, closed_by = null where id = prev.id;
@@ -655,16 +764,15 @@ $$;
 create or replace function month_banking(p_period_id uuid) returns json
 language sql stable as $$
   with bounds as (
-    select min(seq) as first_seq, max(seq) as last_seq from periods
+    select min(seq) as first_seq from periods
   ),
-  -- a registration fee is banked in the month the member joined; fees of members
-  -- who joined before the books were started are banked in the first month
+  -- a registration fee is banked in the month it was fed; fees paid before the
+  -- books were started have no month, as they are part of the opening cash
   fees as (
-    select greatest(b.first_seq, least(b.last_seq,
-             (extract(year from m.joined_on) * 12 + extract(month from m.joined_on) - 1)::integer)) as seq,
-           sum(m.registration_fee_cents) as fees
-    from members m cross join bounds b
-    group by 1
+    select fee_period_id as period_id, sum(registration_fee_cents) as fees
+    from members
+    where fee_period_id is not null
+    group by fee_period_id
   ),
   ent as (
     select period_id,
@@ -672,6 +780,7 @@ language sql stable as $$
            count(*) filter (where amount_paid > 0)      as members_paid,
            sum(amount_paid)                             as collected,
            sum(savings_contribution)                    as savings,
+           sum(savings_withdrawn)                       as savings_withdrawn,
            sum(advance_interest_paid)                   as interest_paid,
            sum(advance_repaid)                          as advances_repaid,
            sum(mgr_contribution)                        as mgr_collected,
@@ -701,6 +810,7 @@ language sql stable as $$
            coalesce(e.members_paid, 0)       as members_paid,
            coalesce(e.collected, 0)          as collected,
            coalesce(e.savings, 0)            as savings,
+           coalesce(e.savings_withdrawn, 0)  as savings_withdrawn,
            coalesce(e.interest_paid, 0)      as interest_paid,
            coalesce(e.advances_repaid, 0)    as advances_repaid,
            coalesce(e.mgr_collected, 0)      as mgr_collected,
@@ -719,13 +829,13 @@ language sql stable as $$
            coalesce(c.bonus_cash, 0)         as bonus_cash
     from periods p
     left join ent e        on e.period_id = p.id
-    left join fees f       on f.seq = p.seq
+    left join fees f       on f.period_id = p.id
     left join cash_bonus c on c.period_id = p.id
   ),
   flow as (
     -- a new advance is handed over less the interest cut from it
     select m.*, m.fees + m.collected - m.mgr_paid - (m.advances_issued - m.interest_cut)
-                - m.transaction_cost - m.bonus_cash as net
+                - m.transaction_cost - m.bonus_cash - m.savings_withdrawn as net
     from months m
   )
   select json_build_object(
@@ -735,6 +845,7 @@ language sql stable as $$
     'fees',             cur.fees,
     'collected',        cur.collected,
     'savings',          cur.savings,
+    'savings_withdrawn', cur.savings_withdrawn,
     'interest_paid',    cur.interest_paid,
     'advances_repaid',  cur.advances_repaid,
     'mgr_collected',    cur.mgr_collected,
@@ -782,6 +893,7 @@ language sql stable as $$
   flows as (
     select coalesce(sum(amount_paid), 0)           as total_collected,
            coalesce(sum(savings_contribution), 0)  as savings_contributed,
+           coalesce(sum(savings_withdrawn), 0)     as savings_withdrawn,
            coalesce(sum(advance_issued), 0)        as advances_issued,
            coalesce(sum(advance_repaid), 0)        as advances_repaid,
            coalesce(sum(advance_interest_paid + advance_interest_deducted), 0) as advance_interest,
@@ -805,7 +917,8 @@ language sql stable as $$
   mem as (
     select count(*) filter (where status = 'active') as active_members,
            count(*)                                  as all_members,
-           coalesce(sum(registration_fee_cents), 0)  as registration_fees
+           coalesce(sum(registration_fee_cents), 0)  as registration_fees,
+           coalesce(sum(registration_fee_cents) filter (where fee_period_id is not null), 0) as fees_banked
     from members
   ),
   s as (select * from settings where id = 1)
@@ -816,6 +929,7 @@ language sql stable as $$
     'interest_arrears',     bal.interest_arrears,
     'total_collected',      flows.total_collected,
     'savings_contributed',  flows.savings_contributed,
+    'savings_withdrawn',    flows.savings_withdrawn,
     'advances_issued',      flows.advances_issued,
     'advances_repaid',      flows.advances_repaid,
     'advance_interest',     flows.advance_interest,
@@ -836,9 +950,11 @@ language sql stable as $$
     'registration_fees_left', mem.registration_fees - costs.costs_from_fees,
     'opening_cash',         s.opening_cash_cents,
     -- merry go round money is given to the recipient once they are chosen, and a
-    -- new advance is paid out less the interest cut from it
-    'cash_at_hand',         s.opening_cash_cents + mem.registration_fees + flows.total_collected - flows.mgr_paid
-                              - (flows.advances_issued - flows.interest_deducted) - costs.transaction_costs - bon.bonus_cash,
+    -- new advance is paid out less the interest cut from it. Fees paid before the
+    -- books were started are already in the opening cash.
+    'cash_at_hand',         s.opening_cash_cents + mem.fees_banked + flows.total_collected - flows.mgr_paid
+                              - (flows.advances_issued - flows.interest_deducted) - flows.savings_withdrawn
+                              - costs.transaction_costs - bon.bonus_cash,
     'active_members',       mem.active_members,
     'all_members',          mem.all_members,
     'by_month', coalesce((
@@ -849,6 +965,7 @@ language sql stable as $$
                coalesce(sum(e.amount_paid), 0)             as collected,
                coalesce(sum(e.advance_interest_paid + e.advance_interest_deducted), 0) as interest,
                coalesce(sum(e.savings_contribution), 0)    as savings,
+               coalesce(sum(e.savings_withdrawn), 0)       as savings_withdrawn,
                coalesce(sum(e.advance_issued), 0)          as advances_issued,
                coalesce(sum(e.advance_repaid), 0)          as advances_repaid,
                p.transaction_cost                          as transaction_costs,

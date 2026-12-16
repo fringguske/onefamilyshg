@@ -5,7 +5,8 @@ import { MoneyInput } from "@/components/MoneyInput";
 import { Alert, PageHeader } from "@/components/ui";
 import { api, useDraft, useUnsavedWarning } from "@/lib/client";
 import { centsToInput, formatMoney, parseMoney } from "@/lib/money";
-import type { Settings } from "@/lib/types";
+import { monthEnd, monthLabel, monthStart } from "@/lib/period";
+import type { Period, Settings } from "@/lib/types";
 
 const today = () => new Date().toISOString().slice(0, 10);
 const EMPTY = { full_name: "", phone: "", national_id: "", joined_on: "", fee: "", notes: "", savings: "", advance: "" };
@@ -14,6 +15,7 @@ export default function RegisterPage() {
   // the form is kept in the browser, so nothing is lost if you leave the page halfway
   const [form, setForm, clearForm] = useDraft("mgr:draft:register", EMPTY);
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [periods, setPeriods] = useState<Period[] | null>(null);
   const [error, setError] = useState("");
   const [done, setDone] = useState<{ id: string; member_no: number; full_name: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -22,14 +24,24 @@ export default function RegisterPage() {
 
   useEffect(() => {
     api<{ settings: Settings }>("/api/settings").then((d) => setSettings(d.settings), (e) => setError(e.message));
+    api<{ periods: Period[] }>("/api/periods").then((d) => setPeriods(d.periods), (e) => setError(e.message));
   }, []);
 
   const set = (k: keyof typeof EMPTY) => (v: string) => setForm((f) => ({ ...f, [k]: v }));
   const feeText = form.fee === "" && settings ? centsToInput(settings.registration_fee_cents) : form.fee;
   const fee = parseMoney(feeText);
+  // nobody can have joined later than the month being fed
+  const open = periods?.find((p) => p.status === "open");
+  const first = periods?.[periods.length - 1];
+  const latestJoin = open ? monthEnd(open.year, open.month) : today();
+  const beforeBooks = !!first && !!form.joined_on && form.joined_on < monthStart(first.year, first.month);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (!form.joined_on) return setError("Enter the date the member joined.");
+    if (form.joined_on > latestJoin) {
+      return setError(`The date joined cannot be later than ${open ? `${monthLabel(open.year, open.month)}, the month being fed` : "today"}.`);
+    }
     if (fee === null) return setError("The registration fee is not a valid amount.");
     const opening = { savings: parseMoney(form.savings), advance: parseMoney(form.advance) };
     if (Object.values(opening).some((v) => v === null)) return setError("One of the opening balances is not a valid amount.");
@@ -39,7 +51,7 @@ export default function RegisterPage() {
       const { member } = await api<{ member: { id: string; member_no: number; full_name: string } }>("/api/members", {
         body: {
           full_name: form.full_name, phone: form.phone, national_id: form.national_id, notes: form.notes,
-          joined_on: form.joined_on || today(), registration_fee_cents: fee,
+          joined_on: form.joined_on, registration_fee_cents: fee,
           opening_savings_cents: opening.savings, opening_advance_cents: opening.advance,
         },
       });
@@ -78,8 +90,10 @@ export default function RegisterPage() {
             <input id="nid" value={form.national_id} onChange={(e) => set("national_id")(e.target.value)} />
           </div>
           <div className="field">
-            <label htmlFor="joined">Date joined</label>
-            <input id="joined" type="date" value={form.joined_on || today()} onChange={(e) => set("joined_on")(e.target.value)} />
+            <label htmlFor="joined">Date joined *</label>
+            <input id="joined" type="date" value={form.joined_on} max={latestJoin} onChange={(e) => set("joined_on")(e.target.value)} required />
+            {open && <div className="hint">The date they really joined, no later than {monthLabel(open.year, open.month)} (the month being fed).</div>}
+            {beforeBooks && <div className="hint">They joined before the books were started, so their fee is part of the opening cash and is not banked again.</div>}
           </div>
           <div className="field">
             <label htmlFor="fee">Registration fee paid ({settings?.currency ?? "KES"})</label>
